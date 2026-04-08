@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">RideshareOverlay</string>
+    <string name="accessibility_description">Citește detaliile curselor din aplicația de ridesharing și afișează un overlay cu timpii de drum și raportul lei/km.</string>
+    <string name="permission_overlay_title">Permisiune overlay necesară</string>
+    <string name="permission_overlay_msg">Aplicația are nevoie să afișeze ferestre peste alte aplicații. Apasă OK pentru a activa.</string>
+    <string name="permission_accessibility_title">Permisiune accesibilitate necesară</string>
+    <string name="permission_accessibility_msg">Aplicația are nevoie să citească ecranul aplicației de ridesharing. Găsește \"Rideshare Overlay\" în lista de servicii și activează-l.</string>
+    <string name="btn_ok">OK, deschide setările</string>
+    <string name="btn_cancel">Anulează</string>
+</resources>

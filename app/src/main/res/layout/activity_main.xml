@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#0F1117">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="24dp"
+        android:gravity="center_horizontal">
+
+        <!-- Logo / Title -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="⚡ Rideshare Overlay"
+            android:textColor="#34D186"
+            android:textSize="28sp"
+            android:textStyle="bold"
+            android:layout_marginTop="32dp"
+            android:layout_marginBottom="8dp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Analizator curse automat"
+            android:textColor="#8A95A8"
+            android:textSize="14sp"
+            android:layout_marginBottom="32dp" />
+
+        <!-- Status card -->
+        <androidx.cardview.widget.CardView
+            xmlns:app="http://schemas.android.com/apk/res-auto"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            app:cardBackgroundColor="#181C25"
+            app:cardCornerRadius="16dp"
+            app:cardElevation="0dp"
+            android:layout_marginBottom="24dp">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="20dp">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="STATUS"
+                    android:textColor="#8A95A8"
+                    android:textSize="11sp"
+                    android:letterSpacing="0.1"
+                    android:layout_marginBottom="12dp" />
+                <TextView
+                    android:id="@+id/tvStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Se verifică..."
+                    android:textColor="#F0A500"
+                    android:textSize="14sp"
+                    android:lineSpacingExtra="6dp"
+                    android:fontFamily="monospace" />
+            </LinearLayout>
+        </androidx.cardview.widget.CardView>
+
+        <!-- Step 1 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="PAS 1 — Activează overlay"
+            android:textColor="#8A95A8"
+            android:textSize="11sp"
+            android:layout_marginBottom="8dp" />
+        <Button
+            android:id="@+id/btnOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Activează afișare peste aplicații"
+            android:backgroundTint="#1F2535"
+            android:textColor="#FFFFFF"
+            android:layout_marginBottom="16dp" />
+
+        <!-- Step 2 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="PAS 2 — Activează serviciu accesibilitate"
+            android:textColor="#8A95A8"
+            android:textSize="11sp"
+            android:layout_marginBottom="8dp" />
+        <Button
+            android:id="@+id/btnAccessibility"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Activează citire ecran"
+            android:backgroundTint="#34D186"
+            android:textColor="#0F1117"
+            android:layout_marginBottom="16dp" />
+
+        <!-- Step 3 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="PAS 3 — Activează locația GPS"
+            android:textColor="#8A95A8"
+            android:textSize="11sp"
+            android:layout_marginBottom="8dp" />
+        <Button
+            android:id="@+id/btnLocation"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Activează locație GPS"
+            android:backgroundTint="#1F2535"
+            android:textColor="#FFFFFF"
+            android:layout_marginBottom="24dp" />
+
+        <!-- Overlay settings card removed -->
+
+
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Când toate sunt active, deschide aplicația de ridesharing.\nOverlay-ul apare automat la fiecare cursă nouă."
+            android:textColor="#8A95A8"
+            android:textSize="13sp"
+            android:gravity="center"
+            android:lineSpacingExtra="4dp"
+            android:layout_marginBottom="16dp" />
+
+        <Button
+            android:id="@+id/btnEarnings"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="Vezi câștiguri"
+            android:backgroundTint="#0D34D186"
+            android:textColor="#34D186"
+            android:layout_marginBottom="32dp"/>
+
+    </LinearLayout>
+</ScrollView>
