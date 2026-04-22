@@ -34,15 +34,22 @@ class OverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var dismissRunnable: Runnable? = null
     private var manuallyDismissed = false
+    private var savedOverlayX = 12
+    private var savedOverlayY = 100
+    private var lastCalculatedKm  = 0.0
+    private var lastCalculatedMin = 0
     private val addressCache = mutableMapOf<String, String>()
 
     companion object {
-        const val ACTION_SHOW   = "SHOW"
-        const val ACTION_HIDE   = "HIDE"
-        const val ACTION_UPDATE = "UPDATE"
-        const val ACTION_STOP   = "STOP"
+        const val ACTION_SHOW      = "SHOW"
+        const val ACTION_HIDE      = "HIDE"
+        const val ACTION_UPDATE    = "UPDATE"
+        const val ACTION_STOP      = "STOP"
+        const val ACTION_RESET     = "RESET"
+        const val ACTION_SAVE_RIDE = "SAVE_RIDE"
         private const val NOTIF_CHANNEL = "rideshare_overlay"
         private const val NOTIF_ID = 1
+        private const val CACHE_PREFS = "address_cache"
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -57,9 +64,55 @@ class OverlayService : Service() {
             startForeground(NOTIF_ID, buildNotification("Se așteaptă cursă..."))
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        // Load persistent address cache
+        val prefs = getSharedPreferences(CACHE_PREFS, MODE_PRIVATE)
+        prefs.all.forEach { (k, v) -> if (v is String) addressCache[k] = v }
+        // Keep-alive ping every 30 seconds to prevent Android from killing the service
+        startKeepAlive()
+    }
+
+    private fun startKeepAlive() {
+        val keepAliveRunnable = object : Runnable {
+            override fun run() {
+                // Only keep alive if overlay is enabled
+                val enabled = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE)
+                    .getBoolean(MainActivity.KEY_OVERLAY_ENABLED, true)
+                if (enabled) {
+                    updateNotification("Se așteaptă cursă...")
+                    handler.postDelayed(this, 30_000)
+                }
+            }
+        }
+        handler.postDelayed(keepAliveRunnable, 30_000)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Only restart if overlay is enabled — respect driver's stop button
+        val enabled = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(MainActivity.KEY_OVERLAY_ENABLED, true)
+        if (enabled) {
+            val restartIntent = Intent(applicationContext, OverlayService::class.java).apply {
+                action = ACTION_SHOW
+            }
+            val pendingIntent = android.app.PendingIntent.getService(
+                applicationContext, 1, restartIntent,
+                android.app.PendingIntent.FLAG_ONE_SHOT or android.app.PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarmManager = getSystemService(ALARM_SERVICE) as android.app.AlarmManager
+            alarmManager.set(
+                android.app.AlarmManager.ELAPSED_REALTIME,
+                android.os.SystemClock.elapsedRealtime() + 1000,
+                pendingIntent
+            )
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Check if overlay is enabled by driver
+        val overlayEnabled = getSharedPreferences(MainActivity.PREFS_NAME, MODE_PRIVATE)
+            .getBoolean(MainActivity.KEY_OVERLAY_ENABLED, true)
+
         when (intent?.action) {
             ACTION_STOP -> {
                 removeOverlay()
@@ -68,35 +121,54 @@ class OverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_HIDE -> hideOverlay()
+            ACTION_RESET -> {
+                // Ride request gone — clear green border, keep overlay visible but idle
+                val currentView = overlayView
+                if (currentView != null) {
+                    handler.post {
+                        val card = currentView.findViewById<androidx.cardview.widget.CardView>(R.id.overlayCard)
+                        card?.foreground = null
+                    }
+                }
+            }
+            ACTION_SAVE_RIDE -> {
+                // Save accepted ride to earnings tracker
+                val fare    = intent.getStringExtra("fare")?.toDoubleOrNull() ?: return START_STICKY
+                val pickup  = intent.getStringExtra("pickup")  ?: ""
+                val dropoff = intent.getStringExtra("dropoff") ?: ""
+                // Use last known calculated values from overlay
+                EarningsTracker.saveRide(this, fare, lastCalculatedKm, lastCalculatedMin, pickup, dropoff)
+            }
             ACTION_UPDATE -> {
-                val pickup         = intent.getStringExtra("pickup")         ?: return START_STICKY
-                val dropoff        = intent.getStringExtra("dropoff")        ?: return START_STICKY
-                val fareStr        = intent.getStringExtra("fare")           ?: return START_STICKY
-                val boltKm         = intent.getStringExtra("bolt_km")?.toDoubleOrNull() ?: 0.0
-                val fare           = fareStr.toDoubleOrNull()                ?: return START_STICKY
-                val currentDropoff = intent.getStringExtra("current_dropoff")?.takeIf { it.isNotEmpty() }
-                manuallyDismissed  = false
-                showOverlay(pickup, dropoff, fare, boltKm, currentDropoff)
+                if (!overlayEnabled) return START_STICKY
+                val pickup  = intent.getStringExtra("pickup")  ?: return START_STICKY
+                val dropoff = intent.getStringExtra("dropoff") ?: return START_STICKY
+                val fareStr = intent.getStringExtra("fare")    ?: return START_STICKY
+                val boltKm  = intent.getStringExtra("bolt_km")?.toDoubleOrNull() ?: 0.0
+                val fare    = fareStr.toDoubleOrNull()         ?: return START_STICKY
+                manuallyDismissed = false
+                showOverlay(pickup, dropoff, fare, boltKm)
             }
             ACTION_SHOW -> {
+                if (!overlayEnabled) return START_STICKY
                 manuallyDismissed = false
                 if (overlayView == null) showEmptyOverlay()
             }
             else -> {
-                val pickup         = intent?.getStringExtra("pickup")         ?: return START_STICKY
-                val dropoff        = intent?.getStringExtra("dropoff")        ?: return START_STICKY
-                val fareStr        = intent?.getStringExtra("fare")           ?: return START_STICKY
-                val boltKm         = intent?.getStringExtra("bolt_km")?.toDoubleOrNull() ?: 0.0
-                val fare           = fareStr.toDoubleOrNull()                 ?: return START_STICKY
-                val currentDropoff = intent?.getStringExtra("current_dropoff")?.takeIf { it.isNotEmpty() }
-                manuallyDismissed  = false
-                showOverlay(pickup, dropoff, fare, boltKm, currentDropoff)
+                if (!overlayEnabled) return START_STICKY
+                val pickup  = intent?.getStringExtra("pickup")  ?: return START_STICKY
+                val dropoff = intent?.getStringExtra("dropoff") ?: return START_STICKY
+                val fareStr = intent?.getStringExtra("fare")    ?: return START_STICKY
+                val boltKm  = intent?.getStringExtra("bolt_km")?.toDoubleOrNull() ?: 0.0
+                val fare    = fareStr.toDoubleOrNull()          ?: return START_STICKY
+                manuallyDismissed = false
+                showOverlay(pickup, dropoff, fare, boltKm)
             }
         }
         return START_STICKY
     }
 
-    private fun showOverlay(pickup: String, dropoff: String, fare: Double, boltKm: Double, currentDropoff: String? = null) {
+    private fun showOverlay(pickup: String, dropoff: String, fare: Double, boltKm: Double) {
         removeOverlay()
 
         val prefs = getSharedPreferences(MainActivity.PREFS_NAME, Context.MODE_PRIVATE)
@@ -111,7 +183,7 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 12; y = 100 }
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = savedOverlayX; y = savedOverlayY }
 
         var moved = false; var tx = 0f; var ty = 0f; var ix = 0; var iy = 0
         view.setOnTouchListener { _, event ->
@@ -121,6 +193,7 @@ class OverlayService : Service() {
                     val dx = event.rawX - tx; val dy = event.rawY - ty
                     if (abs(dx) > 5 || abs(dy) > 5) moved = true
                     params.x = (ix - dx).toInt(); params.y = (iy + dy).toInt()
+                    savedOverlayX = params.x; savedOverlayY = params.y
                     windowManager.updateViewLayout(view, params); true
                 }
                 MotionEvent.ACTION_UP -> { if (!moved) { manuallyDismissed = true; removeOverlay() }; true }
@@ -137,21 +210,7 @@ class OverlayService : Service() {
             try {
                 val apiKey   = MainActivity.MAPS_API_KEY
                 val location = getBestLocation()
-
-                // If driver is on active ride, use currentDropoff as origin
-                // Otherwise use driver's current GPS location
-                val origin = when {
-                    currentDropoff != null -> {
-                        val resolved = AddressResolver.resolve(currentDropoff)
-                        if (location != null)
-                            geocodeWithBias(resolved, location, apiKey, tight = false)
-                                ?: geocodeWithBias(currentDropoff, location, apiKey, tight = false)
-                                ?: resolved
-                        else resolved
-                    }
-                    location != null -> "${location.first},${location.second}"
-                    else -> "București,Romania"
-                }
+                val origin   = if (location != null) "${location.first},${location.second}" else "București,Romania"
 
                 val resolvedPickup  = AddressResolver.resolve(pickup)
                 val resolvedDropoff = AddressResolver.resolve(dropoff)
@@ -222,15 +281,28 @@ class OverlayService : Service() {
                 val ratioMin = if (totalMin > 0) fare / totalMin else 0.0
 
                 updateNotification("Cursă: ${String.format("%.2f", fare)} lei • ${String.format("%.2f", ratioKm)} lei/km")
-                EarningsTracker.saveRide(this, fare, totalKm, totalMin, pickup, dropoff)
+                // Store calculated values — saved to earnings only when driver accepts
+                lastCalculatedKm  = totalKm
+                lastCalculatedMin = totalMin
 
                 handler.post {
                     if (overlayView != null) {
-                        view.findViewById<TextView>(R.id.tvTotalTime).text = "$totalMin min"
-                        view.findViewById<TextView>(R.id.tvTotalKm).text   = String.format("%.1f km", totalKm)
-                        view.findViewById<TextView>(R.id.tvRatio).text     = String.format("%.2f", ratioKm)
-                        view.findViewById<TextView>(R.id.tvRatioMin).text  = String.format("%.2f lei/min", ratioMin)
-                        updateRatioColor(view, ratioKm)
+                        val currentView = overlayView ?: return@post
+                        currentView.findViewById<TextView>(R.id.tvTotalTime).text = "$totalMin min"
+                        currentView.findViewById<TextView>(R.id.tvTotalKm).text   = String.format("%.1f km", totalKm)
+                        currentView.findViewById<TextView>(R.id.tvRatio).text     = String.format("%.2f", ratioKm)
+                        currentView.findViewById<TextView>(R.id.tvRatioMin).text  = String.format("%.2f lei/min", ratioMin)
+                        updateRatioColor(currentView, ratioKm)
+
+                        // Check filters and apply green border to CardView if all pass
+                        val card = currentView.findViewById<androidx.cardview.widget.CardView>(R.id.overlayCard)
+                        if (card != null &&
+                            FilterActivity.hasAnyFilterEnabled(this) &&
+                            FilterActivity.passesFilters(this, totalMin, totalKm, ratioKm, ratioMin)) {
+                            card.foreground = androidx.core.content.ContextCompat.getDrawable(this, R.drawable.filter_outline)
+                        } else {
+                            card?.foreground = null
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -254,7 +326,7 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 12; y = 100 }
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = savedOverlayX; y = savedOverlayY }
 
         var moved = false; var tx = 0f; var ty = 0f; var ix = 0; var iy = 0
         view.setOnTouchListener { _, event ->
@@ -264,6 +336,7 @@ class OverlayService : Service() {
                     val dx = event.rawX - tx; val dy = event.rawY - ty
                     if (abs(dx) > 5 || abs(dy) > 5) moved = true
                     params.x = (ix - dx).toInt(); params.y = (iy + dy).toInt()
+                    savedOverlayX = params.x; savedOverlayY = params.y
                     windowManager.updateViewLayout(view, params); true
                 }
                 MotionEvent.ACTION_UP -> { if (!moved) { manuallyDismissed = true; removeOverlay() }; true }
@@ -283,11 +356,11 @@ class OverlayService : Service() {
     ): String? {
         return try {
             val enc = { s: String -> s.trim().replace(" ", "+").replace(",", "%2C") }
-            val query = AddressResolver.resolve(address)
+            val query = AddressResolver.buildGeocodingQuery(address)
             var url = "https://maps.googleapis.com/maps/api/place/textsearch/json" +
-                    "?query=${enc(query)}&language=ro&key=$apiKey"
+                    "?query=${enc(query)}&region=ro&language=ro&key=$apiKey"
             if (gpsLocation != null) {
-                url += "&location=${gpsLocation.first},${gpsLocation.second}&radius=60000"
+                url += "&location=${gpsLocation.first},${gpsLocation.second}&radius=100000"
             }
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "GET"; conn.connectTimeout = 6000; conn.readTimeout = 6000
@@ -297,11 +370,14 @@ class OverlayService : Service() {
             val loc = results.getJSONObject(0).getJSONObject("geometry").getJSONObject("location")
             val lat = loc.getDouble("lat")
             val lng = loc.getDouble("lng")
-            // Sanity check — within ~80km
+            // Sanity check — within ~150km
             if (gpsLocation != null &&
-                (abs(lat - gpsLocation.first) > 0.8 || abs(lng - gpsLocation.second) > 0.8)) return null
+                (abs(lat - gpsLocation.first) > 1.5 || abs(lng - gpsLocation.second) > 1.5)) return null
             val coords = "$lat,$lng"
-            addressCache[address.trim().lowercase()] = coords
+            val cacheKey = address.trim().lowercase()
+            addressCache[cacheKey] = coords
+            getSharedPreferences(CACHE_PREFS, MODE_PRIVATE).edit()
+                .putString(cacheKey, coords).apply()
             coords
         } catch (e: Exception) { null }
     }
@@ -314,23 +390,18 @@ class OverlayService : Service() {
             val isLandmark = isLandmarkAddress(rawDest)
             val destCoords = if (gpsLocation != null) {
                 if (isLandmark) {
-                    // Landmarks: use Places API first — much better for business names
                     searchWithPlacesApi(rawDest, gpsLocation, apiKey)
                         ?: geocodeWithBias(resolvedDest, gpsLocation, apiKey, tight = true)
                 } else {
-                    // Street addresses: use Geocoding first, Places as fallback
                     geocodeWithBias(resolvedDest, gpsLocation, apiKey, tight)
                         ?: geocodeWithBias(rawDest, gpsLocation, apiKey, tight)
                         ?: searchWithPlacesApi(rawDest, gpsLocation, apiKey)
                 }
             } else null
             val destination = destCoords ?: resolvedDest
-            val result = fetchDistance(origin, destination, apiKey)
-            if (result.second > 50.0 && destCoords == null)
-                fetchDistance(origin, "$rawDest, București, România", apiKey)
-            else result
+            fetchDistance(origin, destination, apiKey)
         } catch (e: Exception) {
-            fetchDistance(origin, "$rawDest, București, România", apiKey)
+            fetchDistance(origin, resolvedDest, apiKey)
         }
     }
 
@@ -356,10 +427,15 @@ class OverlayService : Service() {
         addressCache[cacheKey]?.let { return it }
         return try {
             val enc = { s: String -> s.trim().replace(" ", "+").replace(",", "%2C") }
-            val delta = if (tight) 0.15 else 0.55
+            // Use buildGeocodingQuery to leverage postal codes for precise suburb geocoding
+            val query = AddressResolver.buildGeocodingQuery(address)
+            // Wide bounds — covers ~50km radius which handles suburbs and nearby communes
+            val delta = if (tight) 0.45 else 0.9
             val url = "https://maps.googleapis.com/maps/api/geocode/json" +
-                    "?address=${enc(address)}" +
+                    "?address=${enc(query)}" +
                     "&bounds=${gpsLocation.first - delta},${gpsLocation.second - delta}|${gpsLocation.first + delta},${gpsLocation.second + delta}" +
+                    "&components=country:RO" +  // Always restrict to Romania
+                    "&region=ro" +               // Bias DNS results toward Romania
                     "&language=ro&key=$apiKey"
             val conn = URL(url).openConnection() as HttpURLConnection
             conn.requestMethod = "GET"; conn.connectTimeout = 6000; conn.readTimeout = 6000
@@ -368,10 +444,14 @@ class OverlayService : Service() {
             if (results.length() == 0) return null
             val loc = results.getJSONObject(0).getJSONObject("geometry").getJSONObject("location")
             val lat = loc.getDouble("lat"); val lng = loc.getDouble("lng")
-            val maxDelta = if (tight) 0.3 else 0.8
+            // Sanity check — within ~100km of driver
+            val maxDelta = if (tight) 0.9 else 1.8
             if (abs(lat - gpsLocation.first) > maxDelta || abs(lng - gpsLocation.second) > maxDelta) return null
             val coords = "$lat,$lng"
+            // Save to both in-memory and persistent cache
             addressCache[cacheKey] = coords
+            getSharedPreferences(CACHE_PREFS, MODE_PRIVATE).edit()
+                .putString(cacheKey, coords).apply()
             coords
         } catch (e: Exception) { null }
     }
@@ -380,61 +460,72 @@ class OverlayService : Service() {
         origin: String, waypoint: String, destination: String, apiKey: String
     ): Pair<Int, Double> {
         val enc = { s: String -> s.trim().replace(" ", "+").replace(",", "%2C") }
-        val url = "https://maps.googleapis.com/maps/api/distancematrix/json" +
-                "?origins=${enc(origin)}|${enc(waypoint)}" +
-                "&destinations=${enc(waypoint)}|${enc(destination)}" +
+        val url = "https://maps.googleapis.com/maps/api/directions/json" +
+                "?origin=${enc(origin)}" +
+                "&destination=${enc(destination)}" +
+                "&waypoints=${enc(waypoint)}" +
                 "&mode=driving&departure_time=now&traffic_model=best_guess&language=ro&key=$apiKey"
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = "GET"; conn.connectTimeout = 7000; conn.readTimeout = 7000
-        val json = JSONObject(conn.inputStream.bufferedReader().readText())
-        val rows = json.getJSONArray("rows")
+        val json   = JSONObject(conn.inputStream.bufferedReader().readText())
+        val status = json.getString("status")
+        if (status != "OK") throw Exception("Ruta negăsită: $status")
 
-        // Row 0: driver→pickup, Row 1: pickup→dropoff
-        val elem1 = rows.getJSONObject(0).getJSONArray("elements").getJSONObject(0)
-        val elem2 = rows.getJSONObject(1).getJSONArray("elements").getJSONObject(1)
+        val routes = json.getJSONArray("routes")
+        if (routes.length() == 0) throw Exception("Nicio rută găsită")
 
-        if (elem1.getString("status") != "OK" || elem2.getString("status") != "OK")
-            throw Exception("Ruta negăsită")
-
-        fun duration(elem: JSONObject): Int {
-            val sec = if (elem.has("duration_in_traffic"))
-                elem.getJSONObject("duration_in_traffic").getInt("value")
-            else elem.getJSONObject("duration").getInt("value")
-            return (sec / 60.0).roundToInt()
+        val legs = routes.getJSONObject(0).getJSONArray("legs")
+        // Leg 0: driver → pickup, Leg 1: pickup → dropoff
+        var totalSec = 0
+        var totalMeters = 0
+        for (i in 0 until legs.length()) {
+            val leg = legs.getJSONObject(i)
+            // Use duration_in_traffic if available (real traffic)
+            totalSec += if (leg.has("duration_in_traffic"))
+                leg.getJSONObject("duration_in_traffic").getInt("value")
+            else
+                leg.getJSONObject("duration").getInt("value")
+            totalMeters += leg.getJSONObject("distance").getInt("value")
         }
-
-        val totalMin = duration(elem1) + duration(elem2)
-        val totalKm  = (elem1.getJSONObject("distance").getInt("value") +
-                elem2.getJSONObject("distance").getInt("value")) / 1000.0
-        return Pair(totalMin, totalKm)
+        return Pair((totalSec / 60.0).roundToInt(), totalMeters / 1000.0)
     }
 
     private fun fetchDistance(origin: String, destination: String, apiKey: String): Pair<Int, Double> {
         val enc = { s: String -> s.trim().replace(" ", "+").replace(",", "%2C") }
-        val url = "https://maps.googleapis.com/maps/api/distancematrix/json" +
-                "?origins=${enc(origin)}&destinations=${enc(destination)}" +
+        val url = "https://maps.googleapis.com/maps/api/directions/json" +
+                "?origin=${enc(origin)}" +
+                "&destination=${enc(destination)}" +
                 "&mode=driving&departure_time=now&traffic_model=best_guess&language=ro&key=$apiKey"
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = "GET"; conn.connectTimeout = 7000; conn.readTimeout = 7000
-        val json    = JSONObject(conn.inputStream.bufferedReader().readText())
-        val element = json.getJSONArray("rows").getJSONObject(0).getJSONArray("elements").getJSONObject(0)
-        if (element.getString("status") != "OK") throw Exception("Ruta negăsită")
-        val durationSec = if (element.has("duration_in_traffic"))
-            element.getJSONObject("duration_in_traffic").getInt("value")
-        else element.getJSONObject("duration").getInt("value")
-        return Pair(
-            (durationSec / 60.0).roundToInt(),
-            element.getJSONObject("distance").getInt("value") / 1000.0
-        )
+        val json   = JSONObject(conn.inputStream.bufferedReader().readText())
+        val status = json.getString("status")
+        if (status != "OK") throw Exception("Ruta negăsită: $status")
+
+        val routes = json.getJSONArray("routes")
+        if (routes.length() == 0) throw Exception("Nicio rută găsită")
+
+        val legs = routes.getJSONObject(0).getJSONArray("legs")
+        var totalSec = 0
+        var totalMeters = 0
+        for (i in 0 until legs.length()) {
+            val leg = legs.getJSONObject(i)
+            totalSec += if (leg.has("duration_in_traffic"))
+                leg.getJSONObject("duration_in_traffic").getInt("value")
+            else
+                leg.getJSONObject("duration").getInt("value")
+            totalMeters += leg.getJSONObject("distance").getInt("value")
+        }
+        return Pair((totalSec / 60.0).roundToInt(), totalMeters / 1000.0)
     }
 
     private fun applyScale(view: View, scale: Float) {
         val metrics = resources.displayMetrics
         fun sp(base: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, base * scale, metrics)
-        view.findViewById<TextView>(R.id.tvTotalTime)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(12f))
-        view.findViewById<TextView>(R.id.tvTotalKm)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(12f))
-        view.findViewById<TextView>(R.id.tvRatio)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(15f))
-        view.findViewById<TextView>(R.id.tvRatioMin)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(10f))
+        view.findViewById<TextView>(R.id.tvTotalTime)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(14f))
+        view.findViewById<TextView>(R.id.tvTotalKm)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(14f))
+        view.findViewById<TextView>(R.id.tvRatio)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(17f))
+        view.findViewById<TextView>(R.id.tvRatioMin)?.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(12f))
     }
 
     private fun updateRatioColor(view: View, ratio: Double) {

@@ -2,14 +2,22 @@ package com.boltoverlay.app
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 class BoltAccessibilityService : AccessibilityService() {
 
-    private var lastFare   = ""
-    private var lastPickup = ""
+    private var lastFare    = ""
+    private var lastPickup  = ""
+    private var lastDropoff = ""
     private var boltInForeground = false
+    private var pendingFare    = ""
+    private var pendingKm      = 0.0
+    private var pendingMin     = 0
+    private var pendingPickup  = ""
+    private var pendingDropoff = ""
+    private var rideAccepted   = false
 
     private val skipWords = listOf(
         "bolt", "acceptă", "refuză", "accept", "decline",
@@ -61,21 +69,44 @@ class BoltAccessibilityService : AccessibilityService() {
         val allText = mutableListOf<String>()
         collectText(root, allText)
 
-        // Only process ride requests when Bolt is in foreground
+        // DEBUG — log all text on screen when Bolt is active
+        // This helps us see exactly what text appears after accepting a ride
+        if (boltInForeground && allText.isNotEmpty()) {
+            Log.d("RSO_DEBUG", "=== SCREEN TEXT ===")
+            allText.forEach { Log.d("RSO_DEBUG", "  >> $it") }
+            Log.d("RSO_DEBUG", "===================")
+        }
+
+        // Only process content from Bolt Driver — ignore all other apps
         if (!boltInForeground) return
 
-        val fare     = extractFare(allText)              ?: return
-        val distLine = findDistanceLine(allText)         ?: return
-        val pickup   = extractPickup(allText, distLine)  ?: return
-        if (hasIntermediateStops(allText, pickup)) return
-        val dropoff  = extractDropoff(allText, pickup)
-        if (dropoff.isEmpty()) return
+        val fare     = extractFare(allText)
+        val distLine = if (fare != null) findDistanceLine(allText) else null
+        val pickup   = if (distLine != null) extractPickup(allText, distLine) else null
 
-        // Extract Bolt's own trip km for cross-checking our Google Maps result
-        val boltKm = extractKmFromDistLine(distLine)
+        // Check acceptance signals BEFORE any reset logic
+        // This is critical — the fare pill appears on the navigation screen
+        // where fare/distLine/pickup are null (no ride request visible)
+        val hasFarePill = allText.any { text ->
+            val t = text.trim()
+            t.contains("Bolt") && t.contains("lei") &&
+                    (t.contains("Net, cu TVA") || t.contains("Net, with VAT"))
+        }
 
-        // Check if driver is currently on a ride (Destinație curentă visible)
-        val hasCurrentDropoff = allText.any {
+        val hasAmAjuns = allText.any {
+            it.trim().equals("am ajuns", ignoreCase = true) ||
+                    it.trim().equals("arrived", ignoreCase = true)
+        }
+
+        val isRefusedScreen = allText.any {
+            val lower = it.trim().lowercase()
+            lower.contains("intră online") ||
+                    lower.contains("intra online") ||
+                    lower.contains("deconectează-te") ||
+                    lower.contains("deconecteaza-te")
+        }
+
+        val isInCursaInCursa = allText.any {
             val lower = it.trim().lowercase()
             lower.contains("current dropoff") ||
                     lower.contains("dropoff curent") ||
@@ -83,20 +114,85 @@ class BoltAccessibilityService : AccessibilityService() {
                     lower.contains("destinatie curenta")
         }
 
-        // If on active ride, extract current dropoff address
-        val currentDropoff = if (hasCurrentDropoff) extractCurrentDropoff(allText) else null
+        val isAcceptedScreen = (hasFarePill || hasAmAjuns) && !isRefusedScreen
+
+        // Save ride if accepted screen detected and we have a pending fare
+        if (isAcceptedScreen && lastFare.isNotEmpty() && !rideAccepted) {
+            if (isInCursaInCursa) {
+                pendingFare    = lastFare
+                pendingPickup  = lastPickup
+                pendingDropoff = lastDropoff
+                rideAccepted   = true
+            } else {
+                rideAccepted = true
+                val fareVal = lastFare.toDoubleOrNull() ?: 0.0
+                if (fareVal > 0) {
+                    startService(Intent(this, OverlayService::class.java).apply {
+                        action = OverlayService.ACTION_SAVE_RIDE
+                        putExtra("fare",    lastFare)
+                        putExtra("pickup",  lastPickup)
+                        putExtra("dropoff", lastDropoff)
+                    })
+                }
+            }
+        }
+
+        // Cursă în cursă finished — save pending ride
+        if (!isInCursaInCursa && pendingFare.isNotEmpty()) {
+            val fareVal = pendingFare.toDoubleOrNull() ?: 0.0
+            if (fareVal > 0) {
+                startService(Intent(this, OverlayService::class.java).apply {
+                    action = OverlayService.ACTION_SAVE_RIDE
+                    putExtra("fare",    pendingFare)
+                    putExtra("pickup",  pendingPickup)
+                    putExtra("dropoff", pendingDropoff)
+                })
+            }
+            pendingFare    = ""
+            pendingPickup  = ""
+            pendingDropoff = ""
+        }
+
+        // If refusal screen, reset everything
+        if (isRefusedScreen) {
+            rideAccepted = false
+            lastFare     = ""
+            lastPickup   = ""
+            lastDropoff  = ""
+            return
+        }
+
+        // No ride request on screen — reset overlay to idle
+        if (fare == null || distLine == null || pickup == null) {
+            if (lastFare.isNotEmpty() && !rideAccepted) {
+                lastFare    = ""
+                lastPickup  = ""
+                lastDropoff = ""
+                startService(Intent(this, OverlayService::class.java).apply {
+                    action = OverlayService.ACTION_RESET
+                })
+            }
+            return
+        }
+
+        if (hasIntermediateStops(allText, pickup)) return
+        val dropoff  = extractDropoff(allText, pickup)
+        if (dropoff.isEmpty()) return
+
+        val boltKm = extractKmFromDistLine(distLine)
 
         if (fare != lastFare || pickup != lastPickup) {
-            lastFare   = fare
-            lastPickup = pickup
+            lastFare     = fare
+            lastPickup   = pickup
+            lastDropoff  = dropoff
+            rideAccepted = false
 
             startService(Intent(this, OverlayService::class.java).apply {
                 action = OverlayService.ACTION_UPDATE
-                putExtra("pickup",          pickup)
-                putExtra("dropoff",         dropoff)
-                putExtra("fare",            fare)
-                putExtra("bolt_km",         boltKm.toString())
-                putExtra("current_dropoff", currentDropoff ?: "")
+                putExtra("pickup",  pickup)
+                putExtra("dropoff", dropoff)
+                putExtra("fare",    fare)
+                putExtra("bolt_km", boltKm.toString())
             })
         }
     }
@@ -195,27 +291,6 @@ class BoltAccessibilityService : AccessibilityService() {
             i++
         }
         return addresses.lastOrNull() ?: ""
-    }
-
-    private fun extractCurrentDropoff(texts: List<String>): String? {
-        // Current dropoff is the address that appears right after
-        // "Destinație curentă" / "Current dropoff" label
-        for (i in texts.indices) {
-            val lower = texts[i].trim().lowercase()
-            if (lower.contains("current dropoff") ||
-                lower.contains("dropoff curent") ||
-                lower.contains("destinație curentă") ||
-                lower.contains("destinatie curenta")) {
-                // Next non-junk line is the current dropoff address
-                for (j in i + 1 until texts.size) {
-                    val line = texts[j].trim()
-                    if (!isJunk(line) && !isDistanceLine(line)) {
-                        return line
-                    }
-                }
-            }
-        }
-        return null
     }
 
     private fun isDistanceLine(text: String) =

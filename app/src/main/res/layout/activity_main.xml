@@ -137,6 +137,33 @@
             android:text="Vezi câștiguri"
             android:backgroundTint="#0D34D186"
             android:textColor="#34D186"
+            android:layout_marginBottom="12dp"/>
+
+        <Button
+            android:id="@+id/btnReload"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="🔄 Reîncarcă overlay"
+            android:backgroundTint="#0D34D186"
+            android:textColor="#34D186"
+            android:layout_marginBottom="12dp"/>
+
+        <Button
+            android:id="@+id/btnFilter"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="⚙️ Filtre curse"
+            android:backgroundTint="#0D34D186"
+            android:textColor="#34D186"
+            android:layout_marginBottom="12dp"/>
+
+        <Button
+            android:id="@+id/btnStop"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:text="⏹ Oprește overlay complet"
+            android:backgroundTint="#0DE84040"
+            android:textColor="#E84040"
             android:layout_marginBottom="32dp"/>
 
     </LinearLayout>

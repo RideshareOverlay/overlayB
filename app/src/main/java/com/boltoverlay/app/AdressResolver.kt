@@ -2,22 +2,36 @@ package com.boltoverlay.app
 
 object AddressResolver {
 
-    // Known Romanian cities/communes that appear in Bolt addresses
-    // If address already contains one of these, don't append București
-    private val knownCities = listOf(
-        "jilava", "otopeni", "voluntari", "ilfov", "pipera", "bragadiru",
-        "măgurele", "magurele", "pantelimon", "buftea", "chitila", "tunari",
-        "popești", "popesti", "leordeni", "balotești", "balotesti", "snagov",
-        "corbeanca", "mogoșoaia", "mogosaia", "clinceni", "chiajna",
-        "dragomirești", "dragomiresti", "afumați", "afumati", "dobroești", "dobroesti",
-        "ștefănești", "stefanesti", "gruiu", "ciolpani", "nuci", "petrăchioaia",
-        "1 decembrie", "vidra", "cernica", "glina", "brănești", "branesti",
-        "ploiești", "ploiesti", "brașov", "brasov", "cluj", "timișoara", "timisoara",
-        "constanța", "constanta", "iași", "iasi", "craiova", "galați", "galati"
-    )
-
     fun resolve(address: String): String {
         return smartClean(address)
+    }
+
+    /**
+     * Extracts postal code if present in address.
+     * e.g. "Strada Lanului 3, Manolache 077105" → "077105"
+     * Returns null if no postal code found.
+     */
+    fun extractPostalCode(address: String): String? {
+        val match = Regex("\\b(0[0-9]{5})\\b").find(address)
+        return match?.value
+    }
+
+    /**
+     * Builds the best possible geocoding query from an address.
+     * If postal code is present, uses it as primary geocoding target
+     * since it's the most precise identifier for Romanian suburbs/villages.
+     */
+    fun buildGeocodingQuery(address: String): String {
+        val cleaned = smartClean(address)
+        val postalCode = extractPostalCode(address)
+
+        // If address has a postal code, prefix query with it for maximum precision
+        // e.g. "077105, Strada Lanului 3, România"
+        return if (postalCode != null && !cleaned.startsWith(postalCode)) {
+            "$postalCode, $cleaned"
+        } else {
+            cleaned
+        }
     }
 
     private fun smartClean(address: String): String {
@@ -36,8 +50,9 @@ object AddressResolver {
             ""
         ).trim()
 
-        // Remove postal codes (standalone 6-digit numbers)
-        result = result.replace(Regex(",?\\s*\\b\\d{6}\\b"), "").trim()
+        // NOTE: Do NOT remove postal codes here anymore — we use them for geocoding
+        // Only remove standalone postal codes that appear at the END without street info
+        // e.g. "077105" alone → remove, but "Strada X 3, Manolache 077105" → keep
 
         // Remove trailing commas
         result = result.trimEnd(',').trim()
@@ -47,18 +62,12 @@ object AddressResolver {
         // Don't append anything if already has coordinates
         if (result.matches(Regex("-?\\d+\\.\\d+,-?\\d+\\.\\d+"))) return result
 
-        // Don't append anything if already contains România/Romania
+        // If already contains România/Romania, return as-is
         if (result.contains("România", ignoreCase = true) ||
             result.contains("Romania", ignoreCase = true)) return result
 
-        // Don't append București if address already has its own city/commune
-        val lower = result.lowercase()
-        if (knownCities.any { lower.contains(it) }) {
-            // Just append România, not București
-            return "$result, România"
-        }
-
-        // Default: append București, România
-        return "$result, București, România"
+        // Only append România — never append a specific city
+        // GPS bias in geocodeWithBias handles finding the right location
+        return "$result, România"
     }
 }

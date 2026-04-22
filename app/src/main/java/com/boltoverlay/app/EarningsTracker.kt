@@ -24,6 +24,22 @@ object EarningsTracker {
         val dropoff: String
     )
 
+    /**
+     * Anonymizes an address by removing the street number.
+     * "Calea Victoriei 26, București" → "Calea Victoriei, București"
+     * "Strada Florilor 12A" → "Strada Florilor"
+     * "Auchan Pallady" → "Auchan Pallady" (landmarks unchanged)
+     */
+    private fun anonymize(address: String): String {
+        // Remove street number — pattern: word(s) followed by number (with optional letter)
+        // at the end or before a comma
+        return address
+            .replace(Regex("\\s+\\d+[A-Za-z]?(?=\\s*,|\\s*$)"), "")
+            .trim()
+            .trimEnd(',')
+            .trim()
+    }
+
     fun saveRide(context: Context, fare: Double, km: Double, minutes: Int, pickup: String, dropoff: String) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_RIDES, "[]")
@@ -33,8 +49,8 @@ object EarningsTracker {
             put("fare",    fare)
             put("km",      km)
             put("minutes", minutes)
-            put("pickup",  pickup)
-            put("dropoff", dropoff)
+            put("pickup",  anonymize(pickup))
+            put("dropoff", anonymize(dropoff))
         }
         arr.put(obj)
         prefs.edit().putString(KEY_RIDES, arr.toString()).apply()
